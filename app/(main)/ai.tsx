@@ -1,31 +1,18 @@
 import { DoubleSparkleIcon, SparkleIcon } from "@/components/SVGIcons";
 import Text from "@/components/Text";
+import { generateAISuggestion, type AISuggestion } from "@/utils/aiService";
 import { LinearGradient } from "expo-linear-gradient";
 import React, { useState, useRef } from "react";
 import {
   ActivityIndicator,
-  Alert,
   LayoutAnimation,
   ScrollView,
   TextInput,
   TouchableOpacity,
   View,
+  type ScrollViewInstance,
 } from "react-native";
 import Svg, { Path } from "react-native-svg";
-import { useAppAuth } from "@/utils/auth";
-
-const ArrowDownIcon = () => (
-  <Svg width={18} height={18} viewBox="0 0 18 18" fill="none">
-    <Path
-      d="M14.9401 6.71252L10.0501 11.6025C9.47256 12.18 8.52756 12.18 7.95006 11.6025L3.06006 6.71252"
-      stroke="#52525B"
-      strokeWidth={1.5}
-      strokeMiterlimit={10}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </Svg>
-);
 
 const ErrorIcon = () => (
   <Svg width={20} height={20} viewBox="0 0 20 20" fill="none">
@@ -49,17 +36,8 @@ const ErrorIcon = () => (
   </Svg>
 );
 
-type AISuggestion = {
-  waterIntake: string;
-  recommendations: string[];
-  additionalTips: string;
-};
-
-import { apiClient } from "@/utils/api";
-
 export default function AI() {
-  const { user } = useAppAuth();
-  const scrollViewRef = useRef<ScrollView>(null);
+  const scrollViewRef = useRef<ScrollViewInstance>(null);
   const [dailyGoal, setDailyGoal] = useState("");
   const [weight, setWeight] = useState("64");
   const [activityLevel, setActivityLevel] = useState<
@@ -101,28 +79,23 @@ export default function AI() {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setError(null);
     try {
-      const res = await apiClient.makeRequest("/api/ai/generate-goal", {
-        method: "POST",
-        body: JSON.stringify({
-          clerkUserId: user?.id || "",
-          weight: weightNum,
-          dailyGoal: dailyGoalNum,
-          activityLevel,
-        }),
+      const result = await generateAISuggestion({
+        weight: weightNum,
+        dailyGoal: dailyGoalNum,
+        activityLevel,
       });
 
-      if (!res.success) {
-        throw new Error(res.message || "Failed to generate suggestion");
-      }
-
       LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-      setSuggestion(res.data);
+      setSuggestion(result);
       setShowSuggestion(true);
       setTimeout(() => {
         scrollViewRef.current?.scrollToEnd({ animated: true });
       }, 150);
     } catch (err: any) {
-      const errorMessage = err?.message || "Network error. Please try again.";
+      const errorMessage =
+        err?.name === "AbortError" || err instanceof TypeError
+          ? "Go online for an AI quote."
+          : err?.message || "Failed to generate suggestion.";
       LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
       setError(errorMessage);
       console.error("API Error:", err);
@@ -159,7 +132,7 @@ export default function AI() {
               Get Smart Goal
             </Text>
             <Text className="text-[#52525B] text-sm" font="fustat-medium">
-              Customize your daily intake target
+              AI suggestions require internet and send the values you enter to our AI service. Hydration records stay on this device.
             </Text>
           </View>
 

@@ -1,6 +1,6 @@
 import { ShareIcon, WaterDropIcon } from "@/components/SVGIcons";
 import Text from "@/components/Text";
-import { apiClient } from "@/utils/api";
+import { getUserProfile, getWeeklyHydration } from "@/utils/localDatabase";
 import { useAppAuth } from "@/utils/auth";
 import { useFocusEffect } from "expo-router";
 import * as Sharing from "expo-sharing";
@@ -12,6 +12,7 @@ import {
   ScrollView,
   TouchableOpacity,
   View,
+  type ViewInstance,
 } from "react-native";
 import { captureRef } from "react-native-view-shot";
 
@@ -19,72 +20,6 @@ type WeekEntry = {
   date: string;
   day: string;
   value: number;
-};
-
-const buildEmptyWeek = (): WeekEntry[] => {
-  const today = new Date();
-  const start = new Date(today);
-  start.setDate(today.getDate() - today.getDay());
-
-  return Array.from({ length: 7 }, (_, i) => {
-    const date = new Date(start);
-    date.setDate(start.getDate() + i);
-    const y = date.getFullYear();
-    const m = String(date.getMonth() + 1).padStart(2, "0");
-    const d = String(date.getDate()).padStart(2, "0");
-    const dateKey = `${y}-${m}-${d}`;
-    const dayLabel = date.toLocaleDateString("en-US", { weekday: "short" });
-
-    return { date: dateKey, day: dayLabel, value: 0 };
-  });
-};
-
-const normalizeWeekData = (input: any): WeekEntry[] => {
-  const emptyWeek = buildEmptyWeek();
-  const items = Array.isArray(input)
-    ? input
-    : Array.isArray(input?.week)
-      ? input.week
-      : Array.isArray(input?.data)
-        ? input.data
-        : [];
-
-  if (!items.length) return emptyWeek;
-
-  const byDate = new Map(emptyWeek.map((item) => [item.date, item]));
-
-  items.forEach((item: any) => {
-    const date = String(item.date || "");
-    const dayLabel = String(
-      item.day ||
-        (date
-          ? new Date(date).toLocaleDateString("en-US", {
-              weekday: "short",
-            })
-          : ""),
-    );
-    const value = Number(
-      item.total_ml ?? item.value ?? item.amount_ml ?? 0,
-    );
-
-    if (date && byDate.has(date)) {
-      byDate.set(date, {
-        date,
-        day: dayLabel || byDate.get(date)!.day,
-        value,
-      });
-      return;
-    }
-
-    if (dayLabel) {
-      const match = emptyWeek.find((entry) => entry.day === dayLabel);
-      if (match) {
-        byDate.set(match.date, { ...match, value });
-      }
-    }
-  });
-
-  return Array.from(byDate.values());
 };
 
 const formatBarMetric = (val: number): string => {
@@ -98,18 +33,14 @@ const formatBarMetric = (val: number): string => {
 
 export default function History() {
   const { user } = useAppAuth();
-  const historyContentRef = useRef<View>(null);
+  const historyContentRef = useRef<ViewInstance>(null);
   const clerkUserId = user?.id || "";
 
-  // Synchronously peek at cache for instant 0ms mount
-  const cachedWeekly = clerkUserId
-    ? apiClient.getCachedData<any>(`/api/users/weekly-stats?clerkUserId=${encodeURIComponent(clerkUserId)}`)
-    : null;
-
   const [weekData, setWeekData] = useState<WeekEntry[]>(() =>
-    cachedWeekly ? normalizeWeekData(cachedWeekly) : buildEmptyWeek(),
+    [],
   );
-  const [isLoading, setIsLoading] = useState(!cachedWeekly);
+  const [dailyGoal, setDailyGoal] = useState(2000);
+  const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [selectedDayIndex, setSelectedDayIndex] = useState<number | null>(null);
 
@@ -121,23 +52,25 @@ export default function History() {
     return `${y}-${m}-${day}`;
   }, []);
 
-  const loadHistoryData = useCallback(async (forceRefresh = false) => {
+  const loadHistoryData = useCallback(async () => {
     if (!clerkUserId) {
       setIsLoading(false);
       return;
     }
 
     try {
-      const res = await apiClient.makeRequest(
-        `/api/users/weekly-stats?clerkUserId=${encodeURIComponent(clerkUserId)}`,
-        { forceRefresh },
-      );
-
-      if (res.success && res.data) {
-        setWeekData(normalizeWeekData(res.data));
-      }
+      const [weeklyData, profile] = await Promise.all([
+        getWeeklyHydration(clerkUserId),
+        getUserProfile(clerkUserId),
+      ]);
+      setWeekData(weeklyData);
+      setDailyGoal(profile.dailyGoalMl);
     } catch (error) {
-      console.error("Error loading weekly history:", error);
+      console.error("Error loading local weekly history:", error);
+      Alert.alert(
+        "Local data unavailable",
+        error instanceof Error ? error.message : "Could not read local history.",
+      );
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -146,13 +79,13 @@ export default function History() {
 
   useFocusEffect(
     useCallback(() => {
-      loadHistoryData(false);
+      void loadHistoryData();
     }, [loadHistoryData]),
   );
 
   const onRefresh = useCallback(async () => {
     setIsRefreshing(true);
-    await loadHistoryData(true);
+    await loadHistoryData();
   }, [loadHistoryData]);
 
   const totalWeek = useMemo(
@@ -291,7 +224,7 @@ export default function History() {
                   </View>
                 ) : (
                   <Text className="text-[#71717A] text-xs" font="fustat-medium">
-                    Goal: 2000 ml
+                    Goal: {dailyGoal.toLocaleString()} ml
                   </Text>
                 )}
               </View>

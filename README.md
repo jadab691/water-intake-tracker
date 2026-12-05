@@ -23,6 +23,18 @@ In the output, you'll find options to open the app in a
 - [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
 - [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
 
+## Offline data
+
+Clerk continues to manage login and signup. After a successful login, the app keeps
+a device-only copy of the user's identity so their local data can open when Clerk is
+unavailable. Hydration records, goals, cups, profile details, and achievements are
+stored in SQLite, isolated by Clerk user ID. Changes stay on this device and are not
+synchronized. Signing in for the first time requires internet.
+
+AI goal suggestions are optional and require internet. The values entered for a
+suggestion are sent to the AI service; the service's data-retention behavior is not
+controlled by this app.
+
 You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
 
 ## Get a fresh project

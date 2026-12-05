@@ -1,9 +1,9 @@
 import { useAuth as useClerkAuth, useUser as useClerkUser } from "@clerk/expo";
 import * as SecureStore from "expo-secure-store";
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { apiClient } from "./api";
 
 const REVIEWER_KEY = "is_google_reviewer_mode";
+const OFFLINE_USER_KEY = "offline_user_identity";
 
 /**
  * Hardcoded credentials dedicated for Google Play Store review.
@@ -25,11 +25,14 @@ export type AppUser = {
   firstName: string;
   lastName: string;
   fullName: string;
-  primaryEmailAddress?: { emailAddress: string };
   hasImage?: boolean;
   imageUrl?: string;
-  update?: (data: any) => Promise<any>;
 };
+
+type CachedUserIdentity = Pick<
+  AppUser,
+  "id" | "firstName" | "lastName" | "fullName"
+>;
 
 type AuthContextType = {
   isSignedIn: boolean;
@@ -52,8 +55,15 @@ const AuthContext = createContext<AuthContextType>({
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const clerkAuth = useClerkAuth({ treatPendingAsSignedOut: false });
   const clerkUser = useClerkUser();
+  const clerkUserId = clerkUser.user?.id;
+  const clerkFirstName = clerkUser.user?.firstName || "";
+  const clerkLastName = clerkUser.user?.lastName || "";
+  const clerkFullName =
+    clerkUser.user?.fullName || clerkUser.user?.firstName || "";
   const [isReviewer, setIsReviewer] = useState(false);
   const [isCheckingReviewer, setIsCheckingReviewer] = useState(true);
+  const [cachedUser, setCachedUser] = useState<CachedUserIdentity | null>(null);
+  const [isCheckingCachedUser, setIsCheckingCachedUser] = useState(true);
 
   useEffect(() => {
     const checkReviewer = async () => {
@@ -67,51 +77,86 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     };
     checkReviewer();
+
+    const checkCachedUser = async () => {
+      try {
+        const value = await SecureStore.getItemAsync(OFFLINE_USER_KEY);
+        if (value) {
+          const parsed: unknown = JSON.parse(value);
+          if (
+            parsed &&
+            typeof parsed === "object" &&
+            "id" in parsed &&
+            typeof parsed.id === "string" &&
+            "firstName" in parsed &&
+            typeof parsed.firstName === "string" &&
+            "lastName" in parsed &&
+            typeof parsed.lastName === "string" &&
+            "fullName" in parsed &&
+            typeof parsed.fullName === "string"
+          ) {
+            setCachedUser({
+              id: parsed.id,
+              firstName: parsed.firstName,
+              lastName: parsed.lastName,
+              fullName: parsed.fullName,
+            });
+          }
+        }
+      } catch (error) {
+        console.error("Could not load cached offline identity:", error);
+      } finally {
+        setIsCheckingCachedUser(false);
+      }
+    };
+    void checkCachedUser();
   }, []);
+
+  useEffect(() => {
+    if (!clerkAuth.isSignedIn || !clerkUserId) return;
+
+    const identity: CachedUserIdentity = {
+      id: clerkUserId,
+      firstName: clerkFirstName,
+      lastName: clerkLastName,
+      fullName: clerkFullName,
+    };
+    void SecureStore.setItemAsync(OFFLINE_USER_KEY, JSON.stringify(identity)).catch(
+      (error: unknown) => {
+        console.error("Could not save offline identity:", error);
+      },
+    );
+  }, [
+    clerkAuth.isSignedIn,
+    clerkFirstName,
+    clerkFullName,
+    clerkLastName,
+    clerkUserId,
+  ]);
 
   const loginAsReviewer = async () => {
     await SecureStore.setItemAsync(REVIEWER_KEY, "true");
     setIsReviewer(true);
-
-    // Initialize backend profile and default cups in MySQL for the reviewer
-    try {
-      await apiClient.makeRequest("/api/users/initialize-profile", {
-        method: "POST",
-        body: JSON.stringify({
-          clerkUserId: REVIEWER_CREDENTIALS.userId,
-          email: REVIEWER_CREDENTIALS.email,
-          firstName: REVIEWER_CREDENTIALS.firstName,
-          lastName: REVIEWER_CREDENTIALS.lastName,
-        }),
-      });
-
-      apiClient.setCachedData(
-        `/api/users/cups?clerkUserId=${encodeURIComponent(REVIEWER_CREDENTIALS.userId)}`,
-        {
-          cups: [
-            { id: 1, name: "Glass", volume: 250, unit: "ml" },
-            { id: 2, name: "Bottle", volume: 500, unit: "ml" },
-          ],
-        },
-      );
-    } catch (e) {
-      console.warn("Could not pre-init reviewer profile:", e);
-    }
   };
 
   const signOut = async () => {
+    await SecureStore.deleteItemAsync(OFFLINE_USER_KEY);
+    setCachedUser(null);
     if (isReviewer) {
       await SecureStore.deleteItemAsync(REVIEWER_KEY);
       setIsReviewer(false);
     }
-    apiClient.clearCache();
     if (clerkAuth.isSignedIn) {
       await clerkAuth.signOut();
     }
   };
 
-  const isLoaded = isReviewer ? true : clerkAuth.isLoaded && !isCheckingReviewer;
-  const isSignedIn = isReviewer || Boolean(clerkAuth.isSignedIn);
+  const isLoaded =
+    isReviewer ||
+    (clerkAuth.isLoaded && !isCheckingReviewer) ||
+    !isCheckingCachedUser;
+  const isSignedIn =
+    isReviewer || Boolean(clerkAuth.isSignedIn) || Boolean(cachedUser);
 
   let user: AppUser | null = null;
   if (isReviewer) {
@@ -120,23 +165,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       firstName: REVIEWER_CREDENTIALS.firstName,
       lastName: REVIEWER_CREDENTIALS.lastName,
       fullName: REVIEWER_CREDENTIALS.fullName,
-      primaryEmailAddress: { emailAddress: REVIEWER_CREDENTIALS.email },
       hasImage: false,
       imageUrl: undefined,
-      update: async () => {},
     };
   } else if (clerkUser.user) {
     user = {
       id: clerkUser.user.id,
-      firstName: clerkUser.user.firstName || "User",
+      firstName: clerkUser.user.firstName || "",
       lastName: clerkUser.user.lastName || "",
-      fullName: clerkUser.user.fullName || clerkUser.user.firstName || "User",
-      primaryEmailAddress: clerkUser.user.primaryEmailAddress
-        ? { emailAddress: clerkUser.user.primaryEmailAddress.emailAddress }
-        : undefined,
+      fullName: clerkUser.user.fullName || clerkUser.user.firstName || "",
       hasImage: Boolean(clerkUser.user.hasImage),
       imageUrl: clerkUser.user.imageUrl,
-      update: (d: any) => clerkUser.user!.update(d),
+    };
+  } else if (cachedUser) {
+    user = {
+      ...cachedUser,
+      hasImage: false,
+      imageUrl: undefined,
     };
   }
 

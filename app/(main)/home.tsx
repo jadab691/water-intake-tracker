@@ -5,7 +5,14 @@ import CustomAmountModal from "@/components/CustomAmountModal";
 import Quickadd from "@/components/Quickadd";
 import Text from "@/components/Text";
 import WaterWaveCircle from "@/components/WaterWaveCircle";
-import { apiClient } from "@/utils/api";
+import {
+  addWaterLog,
+  deleteWaterLog,
+  getCups,
+  getUserProfile,
+  getWaterLogsForDay,
+  updateWaterLog,
+} from "@/utils/localDatabase";
 import { useAppAuth } from "@/utils/auth";
 import Entypo from "@expo/vector-icons/Entypo";
 import FontAwesome from "@expo/vector-icons/FontAwesome";
@@ -18,8 +25,10 @@ import {
   Alert,
   FlatList,
   Image,
+  Modal,
   RefreshControl,
   ScrollView,
+  TextInput,
   TouchableOpacity,
   View,
 } from "react-native";
@@ -49,104 +58,26 @@ export const DEFAULT_CUPS: Cup[] = [
   { id: 2, name: "Bottle", volume: 500, unit: "ml" },
 ];
 
-const normalizeCups = (cupData: any): Cup[] => {
-  const list = Array.isArray(cupData)
-    ? cupData
-    : Array.isArray(cupData?.cups)
-      ? cupData.cups
-      : Array.isArray(cupData?.data)
-        ? cupData.data
-        : [];
-  if (list.length === 0) {
-    return DEFAULT_CUPS;
-  }
-  return list.map((item: any) => ({
-    id: Number(item.id),
-    name: item.name,
-    volume: Number(item.volume ?? item.amount ?? 0),
-    unit: item.unit || "ml",
-  }));
-};
-
-const normalizeDailyStats = (data: any): DailyStats => {
-  if (!data) return { total_ml: 0, goal_met: false, log_count: 0 };
-  const d = data.data || data;
-  return {
-    total_ml: Number(d.total_ml ?? 0),
-    goal_met: Boolean(d.goal_met ?? false),
-    log_count: Number(d.log_count ?? 0),
-  };
-};
-
-const normalizeWaterLogs = (logData: any): WaterLog[] => {
-  const list = Array.isArray(logData)
-    ? logData
-    : Array.isArray(logData?.logs)
-      ? logData.logs
-      : Array.isArray(logData?.data)
-        ? logData.data
-        : [];
-  return list
-    .map((item: any) => ({
-      id: Number(item.id),
-      amount_ml: Number(item.amount_ml ?? item.amount ?? 0),
-      logged_at: item.logged_at ?? new Date().toISOString(),
-      notes: item.notes ?? "",
-    }))
-    .sort(
-      (a: WaterLog, b: WaterLog) =>
-        new Date(b.logged_at).getTime() - new Date(a.logged_at).getTime(),
-    );
-};
-
-const parseDailyGoal = (pData: any): number => {
-  if (!pData) return 2000;
-  const profileData = pData.profile || pData;
-  const settingsData = pData.settings || pData;
-  const goal = profileData.daily_goal_ml ?? settingsData.daily_goal_ml ?? 2000;
-  return typeof goal === "string" ? parseInt(goal, 10) : Number(goal) || 2000;
-};
-
 const Home = () => {
   const { user } = useAppAuth();
   const router = useRouter();
-  const clerkUserId = user?.id || "";
-
-  // Synchronously peek at cache so state can render immediately on mount (0ms)
-  const cachedProfile = clerkUserId
-    ? apiClient.getCachedData<any>(`/api/users/profile?clerkUserId=${encodeURIComponent(clerkUserId)}`)
-    : null;
-  const cachedCups = clerkUserId
-    ? apiClient.getCachedData<any>(`/api/users/cups?clerkUserId=${encodeURIComponent(clerkUserId)}`)
-    : null;
-  const cachedStats = clerkUserId
-    ? apiClient.getCachedData<any>(`/api/users/daily-stats?clerkUserId=${encodeURIComponent(clerkUserId)}`)
-    : null;
-  const cachedLogs = clerkUserId
-    ? apiClient.getCachedData<any>(`/api/users/water-logs?clerkUserId=${encodeURIComponent(clerkUserId)}`)
-    : null;
-
-  const hasCachedData = Boolean(cachedCups || cachedStats || cachedLogs || cachedProfile);
 
   const [modalVisible, setModalVisible] = useState(false);
+  const [editingLog, setEditingLog] = useState<WaterLog | null>(null);
+  const [editAmount, setEditAmount] = useState("");
+  const [editNote, setEditNote] = useState("");
+  const [isUpdatingLog, setIsUpdatingLog] = useState(false);
   const [showConfetti, setShowConfetti] = useState(false);
   const prevPercentageRef = useRef<number | null>(null);
-  const [isLoading, setIsLoading] = useState(!hasCachedData);
+  const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [cups, setCups] = useState<Cup[]>(() => (cachedCups ? normalizeCups(cachedCups) : []));
-  const [waterLogs, setWaterLogs] = useState<WaterLog[]>(() => (cachedLogs ? normalizeWaterLogs(cachedLogs) : []));
+  const [cups, setCups] = useState<Cup[]>([]);
+  const [waterLogs, setWaterLogs] = useState<WaterLog[]>([]);
+  const [profileName, setProfileName] = useState("");
   const [dailyStats, setDailyStats] = useState<DailyStats>(() =>
-    cachedStats
-      ? normalizeDailyStats(cachedStats)
-      : {
-          total_ml: 0,
-          goal_met: false,
-          log_count: 0,
-        },
+    ({ total_ml: 0, goal_met: false, log_count: 0 }),
   );
-  const [dailyGoal, setDailyGoal] = useState<number>(() =>
-    cachedProfile ? parseDailyGoal(cachedProfile) : 2000,
-  );
+  const [dailyGoal, setDailyGoal] = useState<number>(2000);
   // Unit fixed to ml
 
   const getClerkUserId = () => user?.id || "";
@@ -179,76 +110,35 @@ const Home = () => {
     return Math.min(Math.round((dailyStats.total_ml / dailyGoal) * 100), 100);
   };
 
-  const loadHomeData = useCallback(async (forceRefresh = false) => {
-    const uid = getClerkUserId();
+  const loadHomeData = useCallback(async () => {
+    const uid = user?.id || "";
     if (!uid) {
       setIsLoading(false);
       return;
     }
 
     try {
-      // Load profile to get daily goal and units
-      const profileRes = await apiClient.makeRequest(
-        `/api/users/profile?clerkUserId=${encodeURIComponent(uid)}`,
-        { forceRefresh },
-      );
-
-      let pData = profileRes.data as any;
-
-      if (!profileRes.success || !pData) {
-        const initRes = await apiClient.makeRequest(
-          "/api/users/initialize-profile",
-          {
-            method: "POST",
-            body: JSON.stringify({
-              clerkUserId: uid,
-              email: user?.primaryEmailAddress?.emailAddress || "",
-              firstName: user?.firstName || "User",
-              lastName: user?.lastName || "",
-            }),
-          },
-        );
-        if (initRes.success && initRes.data) {
-          pData = initRes.data;
-        }
-      }
-
-      if (pData) {
-        setDailyGoal(parseDailyGoal(pData));
-      }
-
-      // Load cups, daily stats, and water logs in parallel
-      const [cupsRes, statsRes, logsRes] = await Promise.all([
-        apiClient.makeRequest(
-          `/api/users/cups?clerkUserId=${encodeURIComponent(uid)}`,
-          { forceRefresh },
-        ),
-        apiClient.makeRequest(
-          `/api/users/daily-stats?clerkUserId=${encodeURIComponent(uid)}`,
-          { forceRefresh },
-        ),
-        apiClient.makeRequest(
-          `/api/users/water-logs?clerkUserId=${encodeURIComponent(uid)}`,
-          { forceRefresh },
-        ),
+      const [profile, localCups, logs] = await Promise.all([
+        getUserProfile(uid),
+        getCups(uid),
+        getWaterLogsForDay(uid),
       ]);
-
-      // Process cups
-      if (cupsRes.success) {
-        setCups(normalizeCups(cupsRes.data));
-      }
-
-      // Process daily stats
-      if (statsRes.success) {
-        setDailyStats(normalizeDailyStats(statsRes.data));
-      }
-
-      // Process water logs
-      if (logsRes.success) {
-        setWaterLogs(normalizeWaterLogs(logsRes.data));
-      }
+      const total = logs.reduce((sum, log) => sum + log.amount_ml, 0);
+      setProfileName(profile.name);
+      setDailyGoal(profile.dailyGoalMl);
+      setCups(localCups);
+      setWaterLogs(logs);
+      setDailyStats({
+        total_ml: total,
+        goal_met: total >= profile.dailyGoalMl,
+        log_count: logs.length,
+      });
     } catch (error) {
-      console.error("Error loading home data:", error);
+      console.error("Error loading local home data:", error);
+      Alert.alert(
+        "Local data unavailable",
+        error instanceof Error ? error.message : "Could not read local hydration data.",
+      );
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -261,109 +151,32 @@ const Home = () => {
     }, [loadHomeData]),
   );
 
-  const logWaterOptimistically = async (amount: number, note: string) => {
+  const logWater = async (amount: number, note: string) => {
     const clerkUserId = getClerkUserId();
     if (!clerkUserId) {
       Alert.alert("Error", "User not authenticated.");
       return;
     }
 
-    // 1. Snapshot previous state for rollback if network fails
-    const prevStats = dailyStats;
-    const prevLogs = waterLogs;
-
-    // 2. Trigger instant haptic feedback
+    const wasAlreadyMet = dailyStats.total_ml >= dailyGoal;
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    } catch {}
-
-    // 3. Immediately update UI state (0ms latency!)
-    const tempId = Date.now();
-    const optimisticLog: WaterLog = {
-      id: tempId,
-      amount_ml: amount,
-      logged_at: new Date().toISOString(),
-      notes: note,
-    };
-
-    const wasAlreadyMet = prevStats.total_ml >= dailyGoal;
-    const isNowMet = (prevStats.total_ml + amount) >= dailyGoal;
-    if (!wasAlreadyMet && isNowMet) {
-      setShowConfetti(true);
-    }
-
-    const newStats: DailyStats = {
-      total_ml: prevStats.total_ml + amount,
-      goal_met: isNowMet,
-      log_count: prevStats.log_count + 1,
-    };
-    const newLogs = [optimisticLog, ...prevLogs];
-
-    setDailyStats(newStats);
-    setWaterLogs(newLogs);
-
-    // Keep cache instantly synchronized across tab navigations
-    apiClient.setCachedData(
-      `/api/users/daily-stats?clerkUserId=${encodeURIComponent(clerkUserId)}`,
-      newStats,
-    );
-    apiClient.setCachedData(
-      `/api/users/water-logs?clerkUserId=${encodeURIComponent(clerkUserId)}`,
-      newLogs,
-    );
-
-    // 4. Send network request in the background
-    try {
-      const payload = {
-        clerkUserId,
-        amount_ml: amount,
-        notes: note,
-      };
-
-      const res = await apiClient.makeRequest("/api/users/water-logs", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-
-      if (!res.success) {
-        // Rollback on failure
-        setDailyStats(prevStats);
-        setWaterLogs(prevLogs);
-        apiClient.setCachedData(
-          `/api/users/daily-stats?clerkUserId=${encodeURIComponent(clerkUserId)}`,
-          prevStats,
-        );
-        apiClient.setCachedData(
-          `/api/users/water-logs?clerkUserId=${encodeURIComponent(clerkUserId)}`,
-          prevLogs,
-        );
-        Alert.alert("Error", res.message || "Failed to log water intake.");
-        return;
-      }
-
-      // If backend returned the created log with real ID, update the temp log ID
-      if (res.data && (res.data as any).id) {
-        const realId = Number((res.data as any).id);
-        setWaterLogs((prev) => {
-          const updated = prev.map((l) => (l.id === tempId ? { ...l, id: realId } : l));
-          apiClient.setCachedData(
-            `/api/users/water-logs?clerkUserId=${encodeURIComponent(clerkUserId)}`,
-            updated,
-          );
-          return updated;
-        });
+      await addWaterLog(clerkUserId, amount, note);
+      await loadHomeData();
+      if (!wasAlreadyMet && dailyStats.total_ml + amount >= dailyGoal) {
+        setShowConfetti(true);
       }
     } catch (error) {
-      console.error("Error logging water:", error);
-      // Rollback on error
-      setDailyStats(prevStats);
-      setWaterLogs(prevLogs);
-      Alert.alert("Error", "Failed to log water intake. Please check your connection.");
+      console.error("Error saving local water log:", error);
+      Alert.alert(
+        "Error",
+        error instanceof Error ? error.message : "Failed to save water intake locally.",
+      );
     }
   };
 
   const handleAddWaterFromCup = (cup: Cup) => {
-    logWaterOptimistically(cup.volume, `Added from ${cup.name}`);
+    void logWater(cup.volume, `Added from ${cup.name}`);
   };
 
   const handleAddCustomWater = (amount: string, note?: string) => {
@@ -373,7 +186,7 @@ const Home = () => {
       return;
     }
     setModalVisible(false);
-    logWaterOptimistically(volume, note ?? "");
+    void logWater(volume, note ?? "");
   };
 
   const handleDeleteLog = (log: WaterLog) => {
@@ -385,86 +198,68 @@ const Home = () => {
         {
           text: "Delete",
           style: "destructive",
-          onPress: () => deleteWaterLogOptimistically(log),
+          onPress: () => {
+            void deleteWaterLogLocally(log);
+          },
         },
       ],
     );
   };
 
-  const deleteWaterLogOptimistically = async (log: WaterLog) => {
+  const handleEditLog = (log: WaterLog) => {
+    setEditingLog(log);
+    setEditAmount(String(log.amount_ml));
+    setEditNote(log.notes);
+  };
+
+  const saveEditedLog = async () => {
+    const userId = getClerkUserId();
+    const amount = Number(editAmount);
+    if (!userId || !editingLog) return;
+    if (!Number.isInteger(amount) || amount <= 0) {
+      Alert.alert("Invalid amount", "Enter a positive whole number of milliliters.");
+      return;
+    }
+
+    setIsUpdatingLog(true);
+    try {
+      await updateWaterLog(userId, editingLog.id, amount, editNote);
+      setEditingLog(null);
+      await loadHomeData();
+    } catch (error) {
+      console.error("Error updating local water log:", error);
+      Alert.alert(
+        "Error",
+        error instanceof Error ? error.message : "Failed to update water log locally.",
+      );
+    } finally {
+      setIsUpdatingLog(false);
+    }
+  };
+
+  const deleteWaterLogLocally = async (log: WaterLog) => {
     const clerkUserId = getClerkUserId();
     if (!clerkUserId) {
       Alert.alert("Error", "User not authenticated.");
       return;
     }
 
-    // 1. Snapshot previous state for rollback
-    const prevStats = dailyStats;
-    const prevLogs = waterLogs;
-
-    // 2. Trigger instant haptic feedback
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    } catch {}
-
-    // 3. Immediately update UI state (0ms latency!)
-    const newTotal = Math.max(0, prevStats.total_ml - log.amount_ml);
-    const newStats: DailyStats = {
-      total_ml: newTotal,
-      goal_met: newTotal >= dailyGoal,
-      log_count: Math.max(0, prevStats.log_count - 1),
-    };
-    const newLogs = prevLogs.filter((l) => l.id !== log.id);
-
-    setDailyStats(newStats);
-    setWaterLogs(newLogs);
-
-    // Keep cache synchronized across tabs
-    apiClient.setCachedData(
-      `/api/users/daily-stats?clerkUserId=${encodeURIComponent(clerkUserId)}`,
-      newStats,
-    );
-    apiClient.setCachedData(
-      `/api/users/water-logs?clerkUserId=${encodeURIComponent(clerkUserId)}`,
-      newLogs,
-    );
-
-    // 4. Send network request in the background
-    try {
-      const res = await apiClient.makeRequest(`/api/users/water-logs/${log.id}`, {
-        method: "DELETE",
-        body: JSON.stringify({ clerkUserId }),
-      });
-
-      if (!res.success) {
-        // Rollback on failure
-        setDailyStats(prevStats);
-        setWaterLogs(prevLogs);
-        apiClient.setCachedData(
-          `/api/users/daily-stats?clerkUserId=${encodeURIComponent(clerkUserId)}`,
-          prevStats,
-        );
-        apiClient.setCachedData(
-          `/api/users/water-logs?clerkUserId=${encodeURIComponent(clerkUserId)}`,
-          prevLogs,
-        );
-        Alert.alert("Error", res.message || "Failed to delete water log.");
-      }
+      await deleteWaterLog(clerkUserId, log.id);
+      await loadHomeData();
     } catch (error) {
-      console.error("Error deleting water log:", error);
-      // Rollback on error
-      setDailyStats(prevStats);
-      setWaterLogs(prevLogs);
+      console.error("Error deleting local water log:", error);
       Alert.alert(
         "Error",
-        "Failed to delete water log. Please check your connection.",
+        error instanceof Error ? error.message : "Failed to delete water log locally.",
       );
     }
   };
 
   const onRefresh = useCallback(async () => {
     setIsRefreshing(true);
-    await loadHomeData(true);
+    await loadHomeData();
   }, [loadHomeData]);
 
   const hydrationPercentage = calculateHydrationPercentage();
@@ -479,7 +274,7 @@ const Home = () => {
     prevPercentageRef.current = hydrationPercentage;
   }, [hydrationPercentage]);
 
-  const displayName = user?.firstName || user?.fullName || "";
+  const displayName = profileName;
   const userInitial = displayName ? displayName.trim().charAt(0).toUpperCase() : "";
 
   return (
@@ -500,7 +295,7 @@ const Home = () => {
               numberOfLines={1}
               ellipsizeMode="tail"
             >
-              Hi {user?.firstName || "User"}!
+              Hi {displayName.trim().split(/\s+/)[0] || "User"}!
             </Text>
             <Text className="text-[#71717A] text-sm mt-0.5">
               {formatDate()}
@@ -633,7 +428,7 @@ const Home = () => {
 
         <View className="self-stretch p-6 bg-white rounded-2xl border border-[#E4E4E7] inline-flex flex-col justify-start items-start gap-6">
           <Text className="self-stretch justify-center text-Color-Solid-Color-Default-default-800 text-xl font-bold font-['Fustat']">
-            Today's Activity
+            Today&apos;s Activity
           </Text>
 
           {isLoading && waterLogs.length === 0 ? (
@@ -647,6 +442,7 @@ const Home = () => {
                   key={log.id}
                   amount={`${log.amount_ml} ml`}
                   time={formatTime(log.logged_at)}
+                  onEdit={() => handleEditLog(log)}
                   onDelete={() => handleDeleteLog(log)}
                 />
               ))}
@@ -665,6 +461,56 @@ const Home = () => {
           unit={"ml"}
           showNote={false}
         />
+
+        <Modal
+          visible={editingLog !== null}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setEditingLog(null)}
+        >
+          <View className="flex-1 bg-black/60 justify-center items-center px-8">
+            <View className="w-full rounded-2xl bg-white p-6">
+              <Text className="text-[#27272A] text-xl mb-5" font="fustat-bold">
+                Edit water record
+              </Text>
+              <TextInput
+                value={editAmount}
+                onChangeText={setEditAmount}
+                keyboardType="numeric"
+                placeholder="Amount in ml"
+                placeholderTextColor="#A1A1AA"
+                className="mb-4 rounded-xl border border-[#E4E4E7] px-4 py-3 text-[#27272A]"
+              />
+              <TextInput
+                value={editNote}
+                onChangeText={setEditNote}
+                placeholder="Note (optional)"
+                placeholderTextColor="#A1A1AA"
+                className="mb-5 rounded-xl border border-[#E4E4E7] px-4 py-3 text-[#27272A]"
+              />
+              <View className="flex-row gap-3">
+                <TouchableOpacity
+                  onPress={() => setEditingLog(null)}
+                  disabled={isUpdatingLog}
+                  className="flex-1 items-center rounded-xl border border-[#D4D4D8] py-3"
+                >
+                  <Text className="text-[#52525B]" font="fustat-semibold">
+                    Cancel
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => void saveEditedLog()}
+                  disabled={isUpdatingLog}
+                  className="flex-1 items-center rounded-xl bg-[#0090C8] py-3"
+                >
+                  <Text className="text-white" font="fustat-semibold">
+                    {isUpdatingLog ? "Saving..." : "Save"}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
       </View>
     </ScrollView>
 

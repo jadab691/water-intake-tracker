@@ -11,14 +11,22 @@ import {
 } from "@/components/SVGIcons";
 import Text from "@/components/Text";
 import { logo } from "@/utils/constants";
+import { getUserProfile } from "@/utils/localDatabase";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { LinearGradient } from "expo-linear-gradient";
 
 import { useAppAuth } from "@/utils/auth";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import * as Sharing from "expo-sharing";
-import React, { useRef } from "react";
-import { Alert, Image, ScrollView, TouchableOpacity, View } from "react-native";
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Alert,
+  Image,
+  ScrollView,
+  TouchableOpacity,
+  View,
+  type ViewInstance,
+} from "react-native";
 import { captureRef } from "react-native-view-shot";
 
 const badgeIcons: { [key: string]: React.ReactNode } = {
@@ -33,10 +41,30 @@ const badgeIcons: { [key: string]: React.ReactNode } = {
 export default function BadgeDetail() {
   const router = useRouter();
   const params = useLocalSearchParams();
-  const badgeCardRef = useRef<View>(null);
+  const badgeCardRef = useRef<ViewInstance>(null);
   const { user } = useAppAuth();
+  const [profileName, setProfileName] = useState("");
 
   const { title, status, badgeId, unlockDate } = params;
+
+  useEffect(() => {
+    if (!user?.id) return;
+    let active = true;
+    void getUserProfile(user.id)
+      .then((profile) => {
+        if (active) setProfileName(profile.name);
+      })
+      .catch((error: unknown) => {
+        console.error("Could not load local profile name for badge:", error);
+        Alert.alert(
+          "Local profile unavailable",
+          error instanceof Error ? error.message : "Could not read the local profile.",
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
 
   const handleShare = async () => {
     try {
@@ -134,7 +162,7 @@ export default function BadgeDetail() {
               <View className="flex-row items-center gap-1">
                 <Ionicons name="person" size={12} color="#71717A" />
                 <Text className="text-[#71717A] text-sm" font="fustat-medium">
-                  {user?.fullName || user?.firstName || "Hydration Hero"}
+                  {profileName || "Hydration Hero"}
                 </Text>
               </View>
 

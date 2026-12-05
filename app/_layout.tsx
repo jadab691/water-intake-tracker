@@ -1,7 +1,6 @@
 import { ClerkProvider } from "@clerk/expo";
 import { tokenCache } from "@clerk/expo/token-cache";
 
-import { useAuth } from "@clerk/expo";
 import { FredokaOne_400Regular } from "@expo-google-fonts/fredoka-one";
 import {
     Fustat_300Light,
@@ -15,7 +14,6 @@ import { useFonts } from "expo-font";
 import { Stack } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { useEffect } from "react";
-import { ActivityIndicator, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { CLERK_PUBLISHABLE_KEY } from "@/utils/constants";
 import { AuthProvider } from "@/utils/auth";
@@ -36,8 +34,6 @@ function RootLayoutContent() {
     Fustat_800ExtraBold,
   });
 
-  const { isSignedIn, isLoaded } = useAuth();
-
   useEffect(() => {
     if (loaded || error) {
       SplashScreen.hideAsync();
@@ -47,15 +43,6 @@ function RootLayoutContent() {
   if (!loaded && !error) {
     SplashScreen.preventAutoHideAsync();
     return null;
-  }
-
-  // Show loading while auth is initializing
-  if (!isLoaded) {
-    return (
-      <View className="flex-1 bg-[#F4F4F5] justify-center items-center">
-        <ActivityIndicator size="large" color="#0090C8" />
-      </View>
-    );
   }
 
   return (

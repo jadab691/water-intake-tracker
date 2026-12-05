@@ -12,23 +12,33 @@ import {
   TrashIcon,
 } from "@/components/SVGIcons";
 import Text from "@/components/Text";
-import { apiClient } from "@/utils/api";
+import {
+  addCup,
+  deleteCup,
+  getAchievements,
+  getCups,
+  getUserProfile,
+  updateUserProfile,
+  type LocalAchievement,
+  type LocalCup,
+  type ProfilePatch,
+} from "@/utils/localDatabase";
 import { useAppAuth } from "@/utils/auth";
 import FontAwesome from "@expo/vector-icons/FontAwesome";
 import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
 import * as Sharing from "expo-sharing";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   Modal,
   RefreshControl,
   ScrollView,
-  Switch,
   TextInput,
   TouchableOpacity,
   View,
+  type ViewInstance,
 } from "react-native";
 import { captureRef } from "react-native-view-shot";
 
@@ -44,13 +54,6 @@ type Achievement = {
   date: string;
 };
 
-type Cup = {
-  id: number;
-  name: string;
-  volume: number;
-  unit: string;
-};
-
 const getAchievementIcon = (title: string) => {
   if (title.includes("15")) {
     return <FifteenDayStreakIcon width={50} height={51} />;
@@ -61,139 +64,28 @@ const getAchievementIcon = (title: string) => {
   return <ThreeDayStreakIcon width={50} height={51} />;
 };
 
-const pickValue = <T,>(...values: Array<T | null | undefined>) =>
-  values.find((value) => value !== null && value !== undefined);
-
-const parseProfileDetails = (pData: any, user: any) => {
-  if (!pData) return null;
-  const profileData = pData?.profile || pData || {};
-  const generalData = pData?.general || pData || {};
-
-  const name =
-    pickValue(
-      profileData.name,
-      generalData.name,
-      pData?.name,
-      user?.fullName,
-      user?.firstName,
-    ) || "";
-
-  const gender = pickValue(
-    profileData.gender,
-    generalData.gender,
-    pData?.gender,
-  );
-
-  const parseNumber = (v: any): number | null => {
-    if (typeof v === "number") return v;
-    if (typeof v === "string") {
-      const n = parseFloat(v);
-      return Number.isFinite(n) ? n : null;
-    }
-    return null;
-  };
-
-  const weight =
-    parseNumber(profileData.weight) ??
-    parseNumber(generalData.weight) ??
-    parseNumber(pData?.weight);
-
-  const dailyGoal =
-    parseNumber(profileData.dailyGoal) ??
-    parseNumber(profileData.daily_goal_ml) ??
-    parseNumber(generalData.dailyGoal) ??
-    parseNumber(generalData.daily_goal_ml) ??
-    parseNumber(pData?.dailyGoal) ??
-    parseNumber(pData?.daily_goal_ml) ??
-    2000;
-
-  return { name, gender, weight, dailyGoal };
-};
-
-const parseProfileAchievements = (achievementsData: any): Achievement[] => {
-  const achievementData =
-    achievementsData?.achievements ||
-    achievementsData?.data ||
-    achievementsData ||
-    [];
-  const normalizedAchievements = Array.isArray(achievementData)
-    ? achievementData
-    : [];
-
-  const unlocked = normalizedAchievements.filter((item: any) =>
-    Boolean(item.completed ?? item.is_completed ?? item.unlocked ?? false),
-  );
-
-  return unlocked.map((item: any) => {
-    const rawUnlock =
-      item.unlock_date ||
-      item.unlocked_at ||
-      item.unlockDate ||
-      item.date ||
-      item.createdAt ||
-      "";
-    const formatted = rawUnlock
-      ? new Date(rawUnlock).toLocaleDateString()
-      : "";
-
-    return {
-      icon: getAchievementIcon(item.title || item.name || ""),
-      title: item.title || item.name || "Achievement",
-      date: formatted,
-    };
-  });
-};
-
-const DEFAULT_CUPS: Cup[] = [
-  { id: 1, name: "Glass", volume: 250, unit: "ml" },
-  { id: 2, name: "Bottle", volume: 500, unit: "ml" },
-];
-
-const parseProfileCups = (cupsData: any): Cup[] => {
-  const cupData = cupsData?.cups || cupsData?.data || cupsData || [];
-  const normalizedCups = Array.isArray(cupData) ? cupData : [];
-  if (normalizedCups.length === 0) {
-    return DEFAULT_CUPS;
-  }
-
-  return normalizedCups.map((item: any) => ({
-    id: Number(item.id),
-    name: item.name,
-    volume: Number(item.volume ?? item.amount ?? 0),
-    unit: item.unit || "ml",
-  }));
-};
+const mapAchievement = (item: LocalAchievement): Achievement => ({
+  icon: getAchievementIcon(item.title),
+  title: item.title,
+  date: item.unlockDate ? new Date(item.unlockDate).toLocaleDateString() : "",
+});
 
 export default function Profile() {
   const { signOut, isLoaded: isUserLoaded, user } = useAppAuth();
-  const achievementsCardRef = useRef<View>(null);
+  const achievementsCardRef = useRef<ViewInstance>(null);
   const loadedUserIdRef = useRef<string | null>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const clerkUserId = user?.id || "";
 
-  // Synchronously peek at cache for instant 0ms render
-  const cachedProfile = clerkUserId
-    ? apiClient.getCachedData<any>(`/api/users/profile?clerkUserId=${encodeURIComponent(clerkUserId)}`)
-    : null;
-  const cachedAchievements = clerkUserId
-    ? apiClient.getCachedData<any>(`/api/users/achievements?clerkUserId=${encodeURIComponent(clerkUserId)}`)
-    : null;
-  const cachedCups = clerkUserId
-    ? apiClient.getCachedData<any>(`/api/users/cups?clerkUserId=${encodeURIComponent(clerkUserId)}`)
-    : null;
-
-  const initialProfile = cachedProfile ? parseProfileDetails(cachedProfile, user) : null;
-  const hasCachedProfile = Boolean(initialProfile);
-
-  const [isLoadingProfile, setIsLoadingProfile] = useState(!hasCachedProfile);
+  const [isLoadingProfile, setIsLoadingProfile] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [profileName, setProfileName] = useState(
-    () => initialProfile?.name || user?.fullName || user?.firstName || "",
+    () => user?.fullName || user?.firstName || "",
   );
-  const [gender, setGender] = useState(() => initialProfile?.gender ? String(initialProfile.gender) : "");
-  const [weight, setWeight] = useState<number | null>(() => initialProfile?.weight ?? null);
-  const [dailyGoal, setDailyGoal] = useState<number | null>(() => initialProfile?.dailyGoal ?? 2000);
+  const [gender, setGender] = useState("");
+  const [weight, setWeight] = useState<number | null>(null);
+  const [dailyGoal, setDailyGoal] = useState<number | null>(2000);
   // Units fixed: water in ml, weight in kg
   const [showAddCupModal, setShowAddCupModal] = useState(false);
 
@@ -206,187 +98,50 @@ export default function Profile() {
   // Input modal states
   const [showWeightModal, setShowWeightModal] = useState(false);
   const [showDailyGoalModal, setShowDailyGoalModal] = useState(false);
-  const [weightInput, setWeightInput] = useState(() =>
-    initialProfile?.weight !== null && initialProfile?.weight !== undefined
-      ? String(initialProfile.weight)
-      : "",
-  );
-  const [dailyGoalInput, setDailyGoalInput] = useState(() =>
-    initialProfile?.dailyGoal !== null && initialProfile?.dailyGoal !== undefined
-      ? String(initialProfile.dailyGoal)
-      : "2000",
-  );
-  const [achievements, setAchievements] = useState<Achievement[]>(() =>
-    cachedAchievements ? parseProfileAchievements(cachedAchievements) : [],
-  );
-  const [cups, setCups] = useState<Cup[]>(() =>
-    cachedCups ? parseProfileCups(cachedCups) : [],
-  );
+  const [weightInput, setWeightInput] = useState("");
+  const [dailyGoalInput, setDailyGoalInput] = useState("2000");
+  const [achievements, setAchievements] = useState<Achievement[]>([]);
+  const [cups, setCups] = useState<LocalCup[]>([]);
 
   const getClerkUserId = () => user?.id || "";
 
-  const loadProfileData = async (isRefresh = false) => {
+  const loadProfileData = async () => {
     const uid = getClerkUserId();
     if (!uid) {
-      if (!isRefresh) setIsLoadingProfile(false);
+      setIsLoadingProfile(false);
       return;
     }
 
     const isFirstLoadForUser = loadedUserIdRef.current !== uid;
-    if (!isRefresh && isFirstLoadForUser && !hasCachedProfile) {
+    if (isFirstLoadForUser) {
       setIsLoadingProfile(true);
     }
 
     try {
-      const [profileRes, achievementsRes, cupsRes] = await Promise.all([
-        apiClient.makeRequest(
-          `/api/users/profile?clerkUserId=${encodeURIComponent(clerkUserId)}`,
-          { forceRefresh: isRefresh },
-        ),
-        apiClient.makeRequest(
-          `/api/users/achievements?clerkUserId=${encodeURIComponent(clerkUserId)}`,
-          { forceRefresh: isRefresh },
-        ),
-        apiClient.makeRequest(
-          `/api/users/cups?clerkUserId=${encodeURIComponent(clerkUserId)}`,
-          { forceRefresh: isRefresh },
-        ),
+      const [profile, localAchievements, localCups] = await Promise.all([
+        getUserProfile(uid),
+        getAchievements(uid),
+        getCups(uid),
       ]);
-
-      let pData = profileRes.data as any;
-
-      // If user profile is not found in backend DB, auto-initialize it
-      if (!profileRes.success || !pData) {
-        const initRes = await apiClient.makeRequest(
-          "/api/users/initialize-profile",
-          {
-            method: "POST",
-            body: JSON.stringify({
-              clerkUserId,
-              email: user?.primaryEmailAddress?.emailAddress || "",
-              firstName: user?.firstName || "User",
-              lastName: user?.lastName || "",
-            }),
-          },
-        );
-        if (initRes.success && initRes.data) {
-          pData = initRes.data;
-        }
-      }
-
-      const profileData = pData?.profile || pData || {};
-      const generalData = pData?.general || pData || {};
-
-      const loadedName =
-        pickValue(
-          profileData.name,
-          generalData.name,
-          pData?.name,
-          user?.fullName,
-          user?.firstName,
-        ) || "";
-
-      const loadedGender = pickValue(
-        profileData.gender,
-        generalData.gender,
-        pData?.gender,
+      setProfileName(profile.name);
+      setGender(profile.gender);
+      setWeight(profile.weightKg);
+      setWeightInput(profile.weightKg?.toString() || "");
+      setDailyGoal(profile.dailyGoalMl);
+      setDailyGoalInput(profile.dailyGoalMl.toString());
+      setAchievements(
+        localAchievements
+          .filter((achievement) => achievement.completed)
+          .map(mapAchievement),
       );
-
-      const parseNumber = (v: any): number | null => {
-        if (typeof v === "number") return v;
-        if (typeof v === "string") {
-          const n = parseFloat(v);
-          return Number.isFinite(n) ? n : null;
-        }
-        return null;
-      };
-
-      const loadedWeight =
-        parseNumber(profileData.weight) ??
-        parseNumber(generalData.weight) ??
-        parseNumber(pData?.weight);
-
-      const loadedDailyGoal =
-        parseNumber(profileData.dailyGoal) ??
-        parseNumber(profileData.daily_goal_ml) ??
-        parseNumber(generalData.dailyGoal) ??
-        parseNumber(generalData.daily_goal_ml) ??
-        parseNumber(pData?.dailyGoal) ??
-        parseNumber(pData?.daily_goal_ml) ??
-        2000;
-
-      // Parse achievements
-      let newAchievements: Achievement[] = [];
-      if (achievementsRes.success) {
-        const achievementData = (achievementsRes.data as any) || [];
-        const normalizedAchievements = Array.isArray(achievementData)
-          ? achievementData
-          : Array.isArray(achievementData.achievements)
-            ? achievementData.achievements
-            : Array.isArray(achievementData.data)
-              ? achievementData.data
-              : [];
-
-        const unlocked = normalizedAchievements.filter((item: any) =>
-          Boolean(
-            item.completed ?? item.is_completed ?? item.unlocked ?? false,
-          ),
-        );
-
-        newAchievements = unlocked.map((item: any) => {
-          const rawUnlock =
-            item.unlock_date ||
-            item.unlocked_at ||
-            item.unlockDate ||
-            item.date ||
-            item.createdAt ||
-            "";
-          const formatted = rawUnlock
-            ? new Date(rawUnlock).toLocaleDateString()
-            : "";
-
-          return {
-            icon: getAchievementIcon(item.title || item.name || ""),
-            title: item.title || item.name || "Achievement",
-            date: formatted,
-          };
-        });
-      }
-
-      // Parse cups
-      let newCups: Cup[] = [];
-      if (cupsRes.success) {
-        const cupData = (cupsRes.data as any) || [];
-        const normalizedCups = Array.isArray(cupData)
-          ? cupData
-          : Array.isArray(cupData.cups)
-            ? cupData.cups
-            : Array.isArray(cupData.data)
-              ? cupData.data
-              : [];
-
-        newCups = normalizedCups.map((item: any) => ({
-          id: Number(item.id),
-          name: item.name,
-          volume: Number(item.volume ?? item.amount ?? 0),
-          unit: item.unit || "ml",
-        }));
-      }
-
-      // Batch all state updates atomically to eliminate flicker
-      setProfileName(loadedName);
-      if (loadedGender) setGender(String(loadedGender));
-      if (loadedWeight !== null) {
-        setWeight(loadedWeight);
-        setWeightInput(loadedWeight.toString());
-      }
-      setDailyGoal(loadedDailyGoal);
-      setDailyGoalInput(loadedDailyGoal.toString());
-      setAchievements(newAchievements);
-      setCups(newCups);
+      setCups(localCups);
       loadedUserIdRef.current = clerkUserId;
     } catch (error) {
-      console.error("Error loading profile data:", error);
+      console.error("Error loading local profile data:", error);
+      Alert.alert(
+        "Local data unavailable",
+        error instanceof Error ? error.message : "Could not read local profile data.",
+      );
     } finally {
       setIsLoadingProfile(false);
     }
@@ -406,28 +161,27 @@ export default function Profile() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isUserLoaded, user?.id]);
 
-  const saveProfileData = async (overrides?: Partial<Record<string, any>>) => {
+  const saveProfileData = async (overrides: ProfilePatch = {}) => {
     const clerkUserId = getClerkUserId();
     if (!clerkUserId) return;
 
     setIsSavingProfile(true);
-    const payload = {
-      clerkUserId,
+    try {
+      await updateUserProfile(clerkUserId, {
       name: profileName,
       gender,
-      weight,
-      dailyGoal,
-      ...(overrides || {}),
-    };
-
-    const res = await apiClient.makeRequest("/api/users/profile", {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    });
-
-    setIsSavingProfile(false);
-    if (!res.success) {
-      Alert.alert("Error", res.message || "Failed to save profile.");
+      ...(weight !== null ? { weightKg: weight } : {}),
+      ...(dailyGoal !== null ? { dailyGoalMl: dailyGoal } : {}),
+      ...overrides,
+      });
+    } catch (error) {
+      console.error("Error saving local profile:", error);
+      Alert.alert(
+        "Error",
+        error instanceof Error ? error.message : "Failed to save profile locally.",
+      );
+    } finally {
+      setIsSavingProfile(false);
     }
   };
 
@@ -446,7 +200,7 @@ export default function Profile() {
     if (!isNaN(value) && value > 0) {
       setWeight(value);
       setShowWeightModal(false);
-      saveProfileData({ weight: value });
+      void saveProfileData({ weightKg: value });
     }
   };
 
@@ -455,7 +209,7 @@ export default function Profile() {
     if (!isNaN(value) && value > 0) {
       setDailyGoal(value);
       setShowDailyGoalModal(false);
-      saveProfileData({ dailyGoal: value });
+      void saveProfileData({ dailyGoalMl: value });
     }
   };
 
@@ -576,36 +330,19 @@ export default function Profile() {
     if (!clerkUserId) return;
 
     setIsSavingProfile(true);
-    const payload = {
-      clerkUserId,
-      name: editName,
-    };
-
-    const res = await apiClient.makeRequest("/api/users/profile", {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    });
-
-    setIsSavingProfile(false);
-    if (res.success) {
+    try {
+      await updateUserProfile(clerkUserId, { name: editName.trim() });
       setProfileName(editName);
-      try {
-        const parts = editName.trim().split(/\s+/);
-        const fName = parts[0] || "";
-        const lName = parts.length > 1 ? parts.slice(1).join(" ") : "";
-        if (user?.update) {
-          await user.update({
-            firstName: fName,
-            lastName: lName,
-          });
-        }
-      } catch (err) {
-        console.warn("Could not sync name to Clerk:", err);
-      }
       setShowEditProfileModal(false);
       Alert.alert("Success", "Profile updated successfully!");
-    } else {
-      Alert.alert("Error", res.message || "Failed to update profile.");
+    } catch (error) {
+      console.error("Error updating local profile name:", error);
+      Alert.alert(
+        "Error",
+        error instanceof Error ? error.message : "Failed to update profile locally.",
+      );
+    } finally {
+      setIsSavingProfile(false);
     }
   };
 
@@ -625,7 +362,7 @@ export default function Profile() {
     }
   };
 
-  const handleDeleteCup = (cup: Cup) => {
+  const handleDeleteCup = (cup: LocalCup) => {
     Alert.alert("Delete Cup", `Are you sure you want to delete ${cup.name}?`, [
       { text: "Cancel", style: "cancel" },
       {
@@ -635,17 +372,16 @@ export default function Profile() {
           const clerkUserId = getClerkUserId();
           if (!clerkUserId) return;
 
-          const res = await apiClient.makeRequest(`/api/users/cups/${cup.id}`, {
-            method: "DELETE",
-            body: JSON.stringify({ clerkUserId }),
-          });
-
-          if (res.success) {
+          try {
+            await deleteCup(clerkUserId, cup.id);
             setCups((prev) => prev.filter((item) => item.id !== cup.id));
-            return;
+          } catch (error) {
+            console.error("Error deleting local cup:", error);
+            Alert.alert(
+              "Error",
+              error instanceof Error ? error.message : "Failed to delete cup locally.",
+            );
           }
-
-          Alert.alert("Error", res.message || "Failed to delete cup.");
         },
       },
     ]);
@@ -670,31 +406,17 @@ export default function Profile() {
 
     const cupName = description.trim() || `Cup ${cups.length + 1}`;
 
-    const newCupPayload = {
-      clerkUserId,
-      name: cupName,
-      volume,
-      unit: "ml",
-    };
-
-    const res = await apiClient.makeRequest("/api/users/cups", {
-      method: "POST",
-      body: JSON.stringify(newCupPayload),
-    });
-
-    if (res.success && res.data) {
-      const createdCup = res.data as Cup;
-      const updatedCups = [...cups, createdCup];
-      setCups(updatedCups);
-      apiClient.setCachedData(
-        `/api/users/cups?clerkUserId=${encodeURIComponent(clerkUserId)}`,
-        updatedCups,
-      );
+    try {
+      const createdCup = await addCup(clerkUserId, cupName, volume);
+      setCups((previous) => [...previous, createdCup]);
       setShowAddCupModal(false);
-      return;
+    } catch (error) {
+      console.error("Error adding local cup:", error);
+      Alert.alert(
+        "Error",
+        error instanceof Error ? error.message : "Failed to add cup locally.",
+      );
     }
-
-    Alert.alert("Error", res.message || "Failed to add cup.");
   };
 
   const handleLogout = () => {
@@ -706,7 +428,6 @@ export default function Profile() {
         onPress: async () => {
           try {
             setIsLoggingOut(true);
-            apiClient.clearCache();
             await signOut();
             router.replace("/login");
           } catch (error) {
@@ -719,13 +440,13 @@ export default function Profile() {
     ]);
   };
 
-  const onRefresh = useCallback(async () => {
+  const onRefresh = async () => {
     setIsRefreshing(true);
-    await loadProfileData(true);
+    await loadProfileData();
     setIsRefreshing(false);
-  }, [user?.id]);
+  };
 
-  if (isLoadingProfile && !hasCachedProfile && !profileName) {
+  if (isLoadingProfile && !profileName) {
     return (
       <View className="flex-1 bg-[#FAFAFA] justify-center items-center">
         <ActivityIndicator size="large" color="#0090C8" />
@@ -884,7 +605,7 @@ export default function Profile() {
                   numberOfLines={1} 
                   ellipsizeMode="tail"
                 >
-                  {profileName || ""}
+                  {profileName || "Add your name"}
                 </Text>
               </View>
             </View>

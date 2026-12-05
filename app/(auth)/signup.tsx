@@ -1,7 +1,6 @@
 import Btn from "@/components/Btn";
 import FormInput from "@/components/FormInput";
 import Text from "@/components/Text";
-import { apiClient } from "@/utils/api";
 import { useAuth, useSignUp } from "@clerk/expo";
 import { Link, useRouter } from "expo-router";
 import React, { useState } from "react";
@@ -136,40 +135,6 @@ const Signup = () => {
         setGeneralError("Verification incomplete. Please check your code.");
         setIsLoading(false);
         return;
-      }
-
-      const trimmedName = formState.name.trim();
-      const nameParts = trimmedName.split(/\s+/);
-      const firstName = nameParts[0];
-      const lastName = nameParts.length > 1 ? nameParts.slice(1).join(" ") : "";
-
-      // Initialize profile on backend first before activating session
-      try {
-        await apiClient.makeRequest(
-          "/api/users/initialize-profile",
-          {
-            method: "POST",
-            body: JSON.stringify({
-              clerkUserId,
-              email: formState.email.trim(),
-              firstName,
-              lastName,
-            }),
-          },
-        );
-
-        // Pre-warm client cache with 2 default cups so home screen renders immediately
-        apiClient.setCachedData(
-          `/api/users/cups?clerkUserId=${encodeURIComponent(clerkUserId)}`,
-          {
-            cups: [
-              { id: 1, name: "Glass", volume: 250, unit: "ml" },
-              { id: 2, name: "Bottle", volume: 500, unit: "ml" },
-            ],
-          },
-        );
-      } catch (backendErr) {
-        console.warn("Backend profile init warning during signup:", backendErr);
       }
 
       const finalizeResult = await signUp.finalize();
